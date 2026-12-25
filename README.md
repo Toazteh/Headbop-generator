@@ -1,5 +1,5 @@
 # Headbop Studio
 
-Android app that makes any picture headbop.
+Make any image bop to music.
 
-Download `headbop.apk` from the [latest release](../../releases/latest).
+Download the Android app (Android 10 or newer) from the [latest release](../../releases/latest).

@@ -11,68 +11,88 @@ import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.webkit.*;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import androidx.webkit.WebViewAssetLoader;
+
+import java.io.IOException;
 import java.io.OutputStream;
 
 public class MainActivity extends Activity {
+    private static final String HOST = "app.headbop.local";
     private static final int PICK = 1;
-    private WebView web;
     private FrameLayout root;
+    private WebView web;
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCallback;
-    private ValueCallback<Uri[]> pending;
+    private ValueCallback<Uri[]> picking;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
         web = new WebView(this);
         root.addView(web);
         setContentView(root);
 
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        web.addJavascriptInterface(new Saver(), "AndroidSaver");
 
-        final WebViewAssetLoader assets = new WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
-                .build();
         web.setWebViewClient(new WebViewClient() {
             @Override
-            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                return assets.shouldInterceptRequest(r.getUrl());
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (!HOST.equals(url.getHost())) return null;
+                try {
+                    return new WebResourceResponse("text/html", "UTF-8", getAssets().open("headbop.html"));
+                } catch (IOException e) {
+                    return null;
+                }
             }
+
             @Override
-            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                return true; // stay on the bundled page
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return !HOST.equals(request.getUrl().getHost());
             }
         });
+
         web.setWebChromeClient(new WebChromeClient() {
             @Override
-            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
-                if (pending != null) pending.onReceiveValue(null);
-                pending = cb;
-                Intent i = p.createIntent();
-                if (p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE)
-                    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (picking != null) picking.onReceiveValue(null);
+                picking = callback;
+                Intent intent = params.createIntent();
+                if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
                 try {
-                    startActivityForResult(i, PICK);
-                } catch (Exception e) {
-                    pending = null;
+                    startActivityForResult(intent, PICK);
+                } catch (RuntimeException e) {
+                    picking = null;
                     return false;
                 }
                 return true;
             }
+
             @Override
-            public void onShowCustomView(View view, CustomViewCallback cb) {
+            public void onShowCustomView(View view, CustomViewCallback callback) {
                 fullView = view;
-                fullCallback = cb;
-                root.addView(view, new ViewGroup.LayoutParams(-1, -1));
-                web.setVisibility(View.INVISIBLE);
+                fullCallback = callback;
+                root.addView(view, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                web.setVisibility(View.GONE);
             }
+
             @Override
             public void onHideCustomView() {
                 if (fullView == null) return;
@@ -82,13 +102,13 @@ public class MainActivity extends Activity {
                 fullCallback.onCustomViewHidden();
             }
         });
-        web.addJavascriptInterface(new Saver(), "AndroidSaver");
-        web.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+
+        web.loadUrl("https://" + HOST + "/");
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
-        if (request != PICK || pending == null) return;
+        if (request != PICK || picking == null) return;
         Uri[] uris = null;
         if (result == RESULT_OK && data != null) {
             ClipData clip = data.getClipData();
@@ -99,29 +119,29 @@ public class MainActivity extends Activity {
                 uris = new Uri[]{data.getData()};
             }
         }
-        pending.onReceiveValue(uris);
-        pending = null;
+        picking.onReceiveValue(uris);
+        picking = null;
     }
 
     @Override
     public void onBackPressed() {
         if (fullView != null) web.getWebChromeClient().onHideCustomView();
-        else super.onBackPressed();
+        else moveTaskToBack(true);
     }
 
-    /** Writes the recorded video into the Downloads folder, one piece at a time. */
+    /** Receives the recorded video from the page in pieces and writes it to Downloads. */
     private class Saver {
         private Uri uri;
         private OutputStream out;
 
         @JavascriptInterface
-        public boolean start(String name, String mime) {
+        public boolean begin(String name, String mime) {
             try {
-                ContentValues v = new ContentValues();
-                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                v.put(MediaStore.Downloads.MIME_TYPE, mime);
-                v.put(MediaStore.Downloads.IS_PENDING, 1);
-                uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 out = getContentResolver().openOutputStream(uri);
                 return out != null;
             } catch (Exception e) {
@@ -130,9 +150,9 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean write(String base64) {
+        public boolean write(String chunk) {
             try {
-                out.write(Base64.decode(base64, Base64.DEFAULT));
+                out.write(Base64.decode(chunk, Base64.DEFAULT));
                 return true;
             } catch (Exception e) {
                 return false;
@@ -140,22 +160,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean finish(boolean ok) {
+        public boolean end(boolean ok) {
             try {
                 if (out != null) out.close();
-                out = null;
-                if (uri == null) return false;
                 if (ok) {
-                    ContentValues v = new ContentValues();
-                    v.put(MediaStore.Downloads.IS_PENDING, 0);
-                    getContentResolver().update(uri, v, null, null);
-                } else {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    getContentResolver().update(uri, values, null, null);
+                } else if (uri != null) {
                     getContentResolver().delete(uri, null, null);
                 }
-                uri = null;
                 return ok;
             } catch (Exception e) {
                 return false;
+            } finally {
+                out = null;
+                uri = null;
             }
         }
     }
